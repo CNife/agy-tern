@@ -274,3 +274,21 @@ test('Settings forgets only the active conversation and the next continue keeps 
   const reopened = await launch(iso, log, ['-c']);
   await reopened.waitForText('Large synthetic model', 'dock');
 }, 15_000);
+
+test('native /fork records the inherited main model for the forked conversation', async () => {
+  const { iso, log, state } = await setup();
+  advertiseNeon(iso);
+  await writeNativeSettings(iso, JSON.stringify({ model: 'Orchestrator (Neon)' }));
+  const harness = await launch(iso, log, [], 'fork-and-models');
+  await status(harness, 'model=gemini-pro-orchestrator-neon');
+  harness.sendText('/fork');
+  await harness.waitForNode(n => n.id === 'dock.shell.composer.line.draft' && n.p['sendable'] === true, 4_000);
+  harness.sendKey('enter');
+  await harness.waitForText('Forked', undefined, 6_000);
+  await harness.waitForReady();
+  await harness.close();
+  const seen = await records(log);
+  expect(seen.some(r => r.event === 'session/fork')).toBe(true);
+  const models = new SessionModels(iso.cwd, join(state, 'session-models'));
+  expect(await models.get('e2e-session-fork-2')).toBe('gemini-pro-orchestrator-neon');
+}, 15_000);

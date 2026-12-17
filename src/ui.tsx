@@ -2230,7 +2230,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
         localNames.set(forkedId, cleanName);
       }
       await persistActiveTranscript();
-      void startConfigSync(connected, false, 'preserve');
+      void startConfigSync(connected, false, 'fork');
       closePanel();
       phase = 'Ready';
       showToast(`Forked session ${forkedId.slice(0, 8)}`, optionalName?.trim() || 'Parallel ACP thread ready');
@@ -2831,7 +2831,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     }).catch(() => {});
   }
 
-  type ModelPolicy = 'inherit' | 'restore' | 'preserve';
+  type ModelPolicy = 'inherit' | 'restore' | 'preserve' | 'fork';
 
   function rememberSessionModel(connected: AgentSession): void {
     if (!userPrefs.rememberModel) return;
@@ -2898,7 +2898,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     const restoredId = savedId && selector && configValues(selector).some(v => v.value === savedId)
       ? savedId : undefined;
     const rawNativeModel = !requestedModel && modelPolicy === 'inherit' ? readAgySettings().model : undefined;
-    let recordModel = !savedId && (modelPolicy === 'inherit' || !!requestedModel);
+    let recordModel = !savedId && (modelPolicy === 'inherit' || modelPolicy === 'fork' || !!requestedModel);
     const nativeSaved = rawNativeModel ? parseSavedAgyModelSetting(rawNativeModel) : undefined;
     const preferredModel = requestedModel ?? restoredId ?? nativeSaved?.raw;
     const orchestratorAliasRe = /^orchestrator \((?:gemini(?:\s+\d+(?:\.\d+)?)?\s+)?([^()]+)\)$/i;
@@ -6227,7 +6227,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
         }
         if (quitting) return;
         const reopened = connected.sessionId !== initialId || targetId === initialId;
-        void startConfigSync(connected, !resumeId, resumeId ? 'preserve' : reopened ? 'restore' : 'inherit');
+        void startConfigSync(connected, !resumeId, reopened ? 'restore' : resumeId ? 'preserve' : 'inherit');
         phase = replayCoordinator.isReplaying ? 'Syncing history' : 'Ready';
         render();
         if (!replayCoordinator.isReplaying) surface?.scroll('main.conversation', 'end');

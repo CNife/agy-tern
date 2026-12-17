@@ -2,6 +2,28 @@
 
 All notable changes to `agy-tern` are documented in this file.
 
+## [3.2.0] - 2026-12-17
+
+Special thanks to [@CandySunPlus](https://github.com/CandySunPlus) for contributing five focused pull requests (#5, #8, #9, #11, and #13) covering YOLO launch controls, model inheritance and per-conversation recall, configured MCP process tracking, and mobile dictation input ordering.
+
+### Added
+- **Explicit Opt-In YOLO Launches (`--yolo`, `--no-yolo`, `defaultYolo`)** (by [@CandySunPlus](https://github.com/CandySunPlus) in [#9](https://github.com/oktavsm/agy-tern/pull/9), closes [#7](https://github.com/oktavsm/agy-tern/issues/7)):
+  - Keeps `agy acp --sandbox` as the default while adding explicit `--yolo` (forwarding official `agy`'s `--dangerously-skip-permissions` without `--sandbox`), `--no-yolo` / `--sandbox` one-run overrides, and an off-by-default **Start in YOLO by default** user preference in `/settings` ([src/yolo.ts](src/yolo.ts), [src/cli-args.ts](src/cli-args.ts), [src/cli.tsx](src/cli.tsx), [src/agent.ts](src/agent.ts), [src/prefs.ts](src/prefs.ts)).
+  - Displays `YOLO` separately from the ACP session mode in the composer, status bar, and `/permissions`, blocks workspace profiles and passthrough commands from enabling permission bypass, and keeps any approval prompts delivered to the frontend strictly interactive.
+  - Updated `/permissions` footer copy, [SECURITY.md](SECURITY.md), and [AGENTS.md](AGENTS.md) to reflect active YOLO launch state accurately.
+- **Per-Conversation Main Model Recall (`session-models/`)** (by [@CandySunPlus](https://github.com/CandySunPlus) in [#13](https://github.com/oktavsm/agy-tern/pull/13), closes [#12](https://github.com/oktavsm/agy-tern/issues/12)):
+  - Stores each conversation's confirmed main ACP model ID locally under `$XDG_STATE_HOME/agy-tern/session-models/` (`0700`/`0600`) keyed by workspace and session ID, flushing queued writes on exit ([src/session-names.ts](src/session-names.ts), [src/ui.tsx](src/ui.tsx), [src/settings-nav.ts](src/settings-nav.ts)).
+  - Restores exact advertised model IDs across `-c`, `--resume`, `/sessions`, native `/fork`, and ACP reconnects while preserving CLI/profile precedence, leaving one-shot `/model` prompts and rejected switches intact, and supporting **Forget this conversation's model** in `/settings`.
+
+### Fixed & Improved
+- **Inherit Official `agy` Model & Reasoning Effort for New Chats** (by [@CandySunPlus](https://github.com/CandySunPlus) in [#8](https://github.com/oktavsm/agy-tern/pull/8), closes [#6](https://github.com/oktavsm/agy-tern/issues/6)):
+  - New native chats now inherit the model saved in `~/.gemini/antigravity-cli/settings.json` when advertised by ACP instead of overriding with hardcoded frontend defaults ([src/agy-settings.ts](src/agy-settings.ts), [src/ui.tsx](src/ui.tsx)).
+  - Extended matching with `parseSavedAgyModelSetting` to parse parenthesized reasoning effort (for example `Gemini 4 Neon (Medium)`) and generalized `Orchestrator (<family>)` aliases.
+- **Configured Stdio MCP Helper Classification in `/tasks`** (by [@CandySunPlus](https://github.com/CandySunPlus) in [#5](https://github.com/oktavsm/agy-tern/pull/5), closes [#4](https://github.com/oktavsm/agy-tern/issues/4)):
+  - Reads enabled stdio entries from `~/.gemini/config/mcp_config.json` safely (`O_NONBLOCK`, 1 MB cap) to classify generic-command MCP helpers and their process trees accurately, switches POSIX `ps` to `-ww -eo`, hides sensitive launch arguments from `/tasks`, inherits server names onto child/heuristic labels, and refreshes definitions on `/tasks` and `/mcp` changes ([src/task-monitor.ts](src/task-monitor.ts), [src/ui.tsx](src/ui.tsx)).
+- **Native Composer Input Ordering for Mobile Dictation** (by [@CandySunPlus](https://github.com/CandySunPlus) in [#11](https://github.com/oktavsm/agy-tern/pull/11), closes [#10](https://github.com/oktavsm/agy-tern/issues/10)):
+  - Processes composer `edit`, `undo`, `send`, and `action` events inside the main `session.next()` loop in strict PTY order alongside raw keystrokes and bracketed paste, preventing duplicate dictation text when preview deletions race ahead of queued keystrokes ([src/ui.tsx](src/ui.tsx), [test/e2e/composer-input.e2e.test.ts](test/e2e/composer-input.e2e.test.ts)).
+
 ## [3.1.6] - 2026-12-11
 
 ### Added

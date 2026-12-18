@@ -30,7 +30,8 @@
     <a href="#updating">Updating</a> ·
     <a href="#platform-support">Platforms</a> ·
     <a href="#trust-boundary">Security</a> ·
-    <a href="#star-history">Stars</a>
+    <a href="#star-history">Stars</a> ·
+    <a href="#contributors">Contributors</a>
   </p>
 </div>
 
@@ -180,12 +181,12 @@ Looking for the full catalog from `v0.1.0` through `v3.2.0`? See [FEATURES.md](F
 
 | Area | Implemented Capabilities |
 | --- | --- |
-| **Surface & Composer** | Multi-stage startup aurora intro, `starburst` activity indicator, centered dock-lift composer (`92ch`), pinned collapsible Plan dock (`Alt+P`), live/exact `tok/s` throughput, `@` workspace + `[gitignored]` autocomplete, clipboard screenshots (`Alt+V`/`Ctrl+V`), prompt queue (`/queue`) with **Send now** (`Alt+Enter`), prompt templates (`/templates`), auto-named `OSC 0` pane titles, and optional `--native-chat` mode (`Reader`/`Spine`/`Console`, `Fold Work`). |
+| **Surface & Composer** | Multi-stage startup aurora intro with live ACP/MCP diagnostics, `starburst` activity indicator, centered dock-lift composer (`92ch`), PTY-ordered input handling for mobile dictation, pinned collapsible Plan dock (`Alt+P`), live/exact `tok/s` throughput, `@` workspace + `[gitignored]` autocomplete, clipboard screenshots (`Alt+V`/`Ctrl+V`), prompt queue (`/queue`) with **Send now** (`Alt+Enter`), prompt templates (`/templates`), clickable verification & error recovery actions, auto-named `OSC 0` pane titles, and optional `--native-chat` mode (`Reader`/`Spine`/`Console`, `Fold Work`). |
 | **Tool & Media UX** | Clickable tool steps (`Open file`, `Inspect`, `Inspect diff`, `Split`, `Copy`), syntax stacktrace parser with jump-to-split & **Fix this error**, foldable `<json>` trees, ANSI SGR logs, localhost `<web>` previews, inline `<doc>` review with margin comments, and right-side dock sheets (`Dock right`). |
-| **`agy` & ACP Parity** | Native `session/fork` (`/fork`), grouped `/model` families (`All`, `Gemini`, `Orchestrator`, `Claude`), `Alt+O` Orchestrator Planner/Executor settings synced to `~/.gemini/antigravity-cli/settings.json`, `update_steps` `<checklist>` rendering, `_meta.antigravity.autoReview` badges, `SubagentGroupCard`, `/skills`, `/hooks`, `/artifact`, `/codesearch`, and standalone `agy` / `-p` passthrough. |
-| **Git & Sessions** | `git write-tree` checkpoints (`/rewind`), sticky pinned files (`/pin-file`), parallel git worktree tabs (`/worktree`), per-folder presets (`/profile`), live child task monitor (`/tasks`), cross-workspace session search (`/sessions`), daily quota & commit heatmaps (`/usage`, `/commits`), and context telemetry `<chart>` (`/context`). |
+| **`agy` & ACP Parity** | Native `session/fork` (`/fork`), grouped `/model` families (`All`, `Gemini`, `Orchestrator`, `Claude`), official `agy` model & effort inheritance plus per-conversation model recall (`session-models/`), `Alt+O` Orchestrator Planner/Executor settings synced to `~/.gemini/antigravity-cli/settings.json`, `update_steps` `<checklist>` rendering, `_meta.antigravity.autoReview` badges, `SubagentGroupCard`, `/mcp` (plugin MCPs, inline Bearer token auth, OAuth handoff), `/plugins` (`Discover` marketplace), `/usage` (`5h limit` / `Weekly limit` progress bars), `/skills`, `/hooks`, `/artifact`, `/codesearch`, `/btw`, and standalone `agy` / `-p` passthrough. |
+| **Git & Sessions** | `git write-tree` checkpoints (`/rewind`), sticky pinned files (`/pin-file`), parallel git worktree tabs (`/worktree`), per-folder presets (`/profile`), configured stdio MCP filtering in live child `/tasks`, instant SQLite `/sessions` index with cross-workspace chat search and on-demand `Load full history`, daily quota & commit heatmaps (`/usage`, `/commits`), and context telemetry `<chart>` (`/context`). |
 | **Tern Companion Bridge** | Persistent **Antigravity Mission Control** block (`[[blocks]]`, Desktop/Web/Mobile), `agy-cli` native shell lenses (`agy usage`, `conversations`, `mcp`, `plugin`), Carly exports (`list_panes`, `focus_waiting`, `dispatch`, `open_worktree`), `agy-deck` widget bar item, and Linux/macOS/Windows shortcut hooks. |
-| **Explicit Safety** | Sandbox requested by default, zero local token/OAuth storage, and one-time tool approvals (`Tab`, `Ctrl+Y` allow once, `Ctrl+N` deny; `Enter` never auto-approves). |
+| **Explicit Safety** | `agy acp --sandbox` requested by default, explicit `--yolo` / `--no-yolo` opt-in (`defaultYolo` off by default and blocked from workspace profiles), zero local token/OAuth storage, and one-time tool approvals (`Tab`, `Ctrl+Y` allow once, `Ctrl+N` deny; `Enter` never auto-approves). |
 
 ---
 
@@ -280,6 +281,17 @@ agy-tern --doctor                                 # Verify agy, tern, Bun, plugi
 
 </details>
 
+### Native Model Defaults
+
+- New native chats inherit the model and reasoning effort saved by official `agy` (`~/.gemini/antigravity-cli/settings.json`) when the active ACP session advertises a matching choice, or fall back to ACP's reported model.
+- Explicit CLI flags (`--model`, `--thinking`, `--mode`) outrank workspace profiles (`/profile`), and both outrank official `agy` saved defaults.
+- With **Remember each conversation's model** enabled in `/settings`, `-c`, `--resume`, `/sessions`, `/fork`, and ACP reconnects restore the last confirmed main model ID for that workspace and conversation from `$XDG_STATE_HOME/agy-tern/session-models/` (unless overridden at launch), while leaving one-shot `/model` prompts and rejected switches intact. You can clear a single conversation anytime via **Forget this conversation's model** in `/settings`.
+
+### YOLO Launch Permissions
+
+- `agy-tern --yolo` forwards official `agy`'s `--dangerously-skip-permissions` flag for a single interactive launch with terminal sandboxing off. Any permission prompt still delivered to the frontend remains strictly interactive, and the composer, status bar, and `/permissions` panel display `YOLO` separately from ACP's session mode ([Antigravity ACP flags](https://antigravity.google/docs/ide/extensions/acp/#flags)).
+- To opt in across future launches, enable **Start in YOLO by default** under `/settings` > **Permissions & Sandbox** (off by default; workspace profiles cannot enable permission bypass). Pass `--no-yolo` (or `--sandbox`) to request sandboxing for an individual launch.
+
 ---
 
 ## Platform Support
@@ -287,28 +299,18 @@ agy-tern --doctor                                 # Verify agy, tern, Bun, plugi
 | Platform | Status | Runtime & Verification Notes |
 | --- | --- | --- |
 | **Linux (`x86_64` / `arm64`)** | Verified | Primary target; full unit suite, live PTY Tern E2E suite, `wl-copy`/`wl-paste` or `xclip`, and `install.sh` + `agy-tern update` verified in CI. |
-| **macOS (`darwin`)** | Experimental | Typecheck, bundle build, and 23 cross-platform suites verified on `macos-latest` CI; uses `pbcopy` + `osascript`/`pngpaste`. |
+| **macOS (`darwin`)** | Experimental | Typecheck, bundle build, and 23 cross-platform suites verified on `macos-15` CI; uses `pbcopy` + `osascript`/`pngpaste`. |
 | **Windows 11 (native)** | Supported (Experimental) | Uses `@stencil-hq/tern` `OSC 877` ConPTY transport, PowerShell clipboard, `.cmd` spawn quoting, interactive shell handoff (`pwsh.exe`/`powershell.exe`/`cmd.exe`), `scripts/install.ps1`, and `agy-tern update`; typecheck, bundle build, `install.ps1 -Help`, and cross-platform suites (including self-update/CLI/platform `.cmd` spawn) verified on `windows-latest` CI. |
 | **Windows (via WSL2)** | Supported | Run inside WSL2 Linux with Bun, `agy`, and Tern (`powershell.exe` fallback still supported for clipboard image paste). |
 
 ---
 
-### Native model defaults
-
-New native chats use the model saved by official agy when the active ACP session offers a matching model. Otherwise they keep ACP's reported model. Explicit launch flags outrank an explicit workspace profile, and both outrank agy's saved model. With model history enabled, `-c`, `--resume` and `/sessions` restore the last confirmed main model ID for that workspace and conversation unless a launch override applies. Older chats without a matching record keep the ACP selection. Temporary one-shot prompts do not replace the saved ID. Settings can disable recall or forget an individual chat. The local `session-models/` directory stores IDs separately from transcript caches. Global model history never overrides a session. Without an explicit reasoning override, agy owns the thinking level.
-
-### YOLO launch permissions
-
-`agy-tern --yolo` selects official agy's permission bypass for one interactive launch. The terminal sandbox is off, and any permission request that reaches the frontend still needs a response. The composer and status bar show `YOLO` separately from agy's session mode. [Antigravity ACP flags](https://antigravity.google/docs/ide/extensions/acp/#flags)
-
-For future launches, open `/settings` > **Permissions & Sandbox** > **Start in YOLO by default**. This agy-tern user preference starts off and applies across workspaces using the same state directory. Use `--no-yolo` to request the sandbox for one launch.
-
 ## Trust Boundary
 
-- **Subprocess boundary**: `agy-tern` requests `agy acp --sandbox` by default. An explicitly enabled YOLO launch instead forwards the official `--dangerously-skip-permissions` flag and leaves agy's terminal sandbox off. Actual sandbox enforcement depends on agy and the host. Filesystem and terminal tools stay inside official agy.
-- **Zero credential storage**: No tokens, OAuth state, or account pools are persisted by `agy-tern`. Sign-in and logout modify `agy`'s shared authentication directly.
+- **Subprocess boundary**: `agy-tern` requests `agy acp --sandbox` by default. An explicitly enabled YOLO launch (`--yolo` or `defaultYolo`) instead forwards the official `--dangerously-skip-permissions` flag and leaves `agy`'s terminal sandbox off. Actual sandbox enforcement depends on `agy` and the host. Filesystem and terminal tools stay inside official `agy`.
+- **Zero credential storage**: No tokens, OAuth state, or account pools are persisted by `agy-tern`. Sign-in, logout, and HTTP MCP Bearer headers modify `agy`'s shared configuration directly.
 - **Explicit approvals**: Tool permission prompts allow only `allow_once` or `reject_once` actions backed by server-provided option IDs. Existing `agy` allow rules still apply inside the subprocess.
-- **Local state & release paths (`0700` dir / `0600` file on POSIX)**: Preferences, session names, prompt history, sanitized transcript caches, templates, workspace profiles, and 24h update cache live under `$XDG_STATE_HOME/agy-tern/` (default `~/.local/state/agy-tern/`, or `%LOCALAPPDATA%\agy-tern\state` on Windows). Standalone releases install under `$XDG_DATA_HOME/agy-tern/` (default `~/.local/share/agy-tern/`, or `%LOCALAPPDATA%\agy-tern\data` on Windows).
+- **Local state & release paths (`0700` dir / `0600` file on POSIX)**: Preferences, session names (`session-names/`), per-conversation model IDs (`session-models/`), prompt history, sanitized transcript caches, templates, workspace profiles, and 24h update cache live under `$XDG_STATE_HOME/agy-tern/` (default `~/.local/state/agy-tern/`, or `%LOCALAPPDATA%\agy-tern\state` on Windows). Standalone releases install under `$XDG_DATA_HOME/agy-tern/` (default `~/.local/share/agy-tern/`, or `%LOCALAPPDATA%\agy-tern\data` on Windows).
 
 ---
 
@@ -326,7 +328,7 @@ bun run dist/cli.js --doctor
 | --- | --- | --- |
 | **Platform & ACP** | `src/platform.ts`, `src/contracts.ts`, `src/agent.ts`, `src/auth.ts`, `src/reports.ts`, `src/agy-settings.ts` | Cross-platform shell handoff, Windows `.cmd` quoting, ACP stdio lifecycle, OAuth login, CLI reports, and Orchestrator settings. |
 | **State & Workspace** | `src/model.ts`, `src/history.ts`, `src/session-state.ts`, `src/draft.ts`, `src/files.ts`, `src/prefs.ts`, `src/session-names.ts`, `src/templates.ts`, `src/workspace-profiles.ts` | Transcript state machine, local persistent stores, multiline draft editing, clipboard attachment, and `@file` fuzzy indexing. |
-| **CLI, Update & Monitoring** | `src/cli-args.ts`, `src/cli.tsx`, `src/updater.ts`, `src/commands.ts`, `src/extensions.ts`, `src/task-monitor.ts`, `src/tern-window.ts`, `src/checkpoints.ts`, `src/worktrees.ts`, `src/turn-telemetry.ts`, `src/heatmap.ts`, `src/usage-heatmap.ts`, `src/git-history.ts` | Argument routing, SHA-256 self-updater, slash command registry, process tree inspection, Tern splits/OSC signals, git checkpoints, worktrees, and heatmaps. |
+| **CLI, Update & Monitoring** | `src/cli-args.ts`, `src/cli.tsx`, `src/yolo.ts`, `src/updater.ts`, `src/commands.ts`, `src/extensions.ts`, `src/task-monitor.ts`, `src/tern-window.ts`, `src/checkpoints.ts`, `src/worktrees.ts`, `src/turn-telemetry.ts`, `src/heatmap.ts`, `src/usage-heatmap.ts`, `src/git-history.ts` | Argument routing, YOLO permission flag guards, SHA-256 self-updater, slash command registry, process tree inspection, Tern splits/OSC signals, git checkpoints, worktrees, and heatmaps. |
 | **Tern Surface UI & Bridge** | `src/tern-render.ts`, `src/ui-format.ts`, `src/ui-dock.tsx`, `src/transcript-view.tsx`, `src/panels.tsx`, `src/picker-nav.ts`, `src/settings-nav.ts`, `src/ui.tsx`, `src/doc-review.ts`, `src/subagents.ts`, `tern-plugin/agy-tern-bridge/*` | Adaptive TSP renderer, composer/status dock, overlay panels, `<doc>` comments, subagent grouping, and Luau bridge blocks/lenses/Carly exports. |
 
 ---
@@ -347,7 +349,10 @@ bun run dist/cli.js --doctor
 
 Thanks to everyone who has contributed to `agy-tern`:
 
-- [@j0ltdevv](https://github.com/j0ltdevv) - Auto-derived session titles & `OSC 0` terminal pane titles ([#2](https://github.com/oktavsm/agy-tern/pull/2)), live/exact `tok/s` throughput in composer bar & `/context` ([#3](https://github.com/oktavsm/agy-tern/pull/3))
+| Contributor | Contributions |
+| --- | --- |
+| [@CandySunPlus](https://github.com/CandySunPlus) (Fengming Sun) | Configured stdio MCP helper classification in `/tasks` ([#5](https://github.com/oktavsm/agy-tern/pull/5)), inherit official `agy` saved model defaults ([#8](https://github.com/oktavsm/agy-tern/pull/8)), explicit `--yolo` / `--no-yolo` launch permissions ([#9](https://github.com/oktavsm/agy-tern/pull/9)), PTY-ordered composer edits for mobile dictation ([#11](https://github.com/oktavsm/agy-tern/pull/11)), and per-conversation model recall ([#13](https://github.com/oktavsm/agy-tern/pull/13)) |
+| [@j0ltdevv](https://github.com/j0ltdevv) | Auto-derived session titles & `OSC 0` terminal pane titles ([#2](https://github.com/oktavsm/agy-tern/pull/2)), live & exact `tok/s` throughput in composer bar and `/context` ([#3](https://github.com/oktavsm/agy-tern/pull/3)) |
 
 ---
 

@@ -97,3 +97,83 @@ console.log([
   const sessionTasks = await harness.waitForNode(n => n.id === tasks.id && n.p.tab === 'live');
   expect(JSON.stringify(sessionTasks.p)).toContain('/example/editor/build.js');
 }, 15_000);
+
+test.skipIf(process.platform === 'win32')('native Tasks hides exec-rewritten browsermcp launcher behind MCP helpers', async () => {
+  const iso = await createIsolatedEnv();
+  cleanups.push(() => iso.cleanup());
+  const configPath = join(iso.home, '.gemini/config/mcp_config.json');
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(configPath, JSON.stringify({
+    mcpServers: {
+      browsermcp: {
+        command: join(iso.home, '.browsermcp/bin/browsermcp-launcher'),
+        args: ['stdio'],
+        env: { BROWSERMCP_SECRET: 'fixture-browser-env' },
+      },
+    },
+  }));
+
+  const fixtureBin = join(iso.root, 'fixture-bin');
+  const meta = join(iso.logsDir, 'synthetic-agent.jsonl');
+  const scans = join(iso.logsDir, 'synthetic-ps-scans');
+  const includeTask = join(iso.root, 'include-task');
+  const rewritten = '/example/node/bin/node /example/pnpm/node_modules/@jackwener/browsermcp/dist/src/main.js stdio';
+  await mkdir(fixtureBin);
+  await writeFile(join(fixtureBin, 'ps'), String.raw`#!/usr/bin/env bun
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+if (!process.argv.includes('pid=,ppid=,pgid=,stat=,etime=,args=')) process.exit(0);
+const pid = readFileSync(${JSON.stringify(meta)}, 'utf8').trim().split('\n')
+  .map(line => JSON.parse(line)).find(row => row.event === 'cli_acp').pid;
+appendFileSync(${JSON.stringify(scans)}, 'scan\n');
+console.log([
+  [pid, 1, pid, 'S', '00:03', 'agy acp --sandbox'],
+  [pid + 100, pid, pid, 'Sl', '00:02', ${JSON.stringify(rewritten)}],
+  ...(existsSync(${JSON.stringify(includeTask)}) ? [
+    [pid + 300, pid, pid + 300, 'S', '00:01', '/example/bin/node /example/editor/build.js serve']
+  ] : []),
+].map(row => row.join(' ')).join('\n'));
+`, { mode: 0o700 });
+
+  const harness = await TspHarness.launch({
+    agyPath: mockAgent,
+    isolatedEnv: iso,
+    env: { PATH: fixtureBin + delimiter + iso.env.PATH, AGY_E2E_META_LOG: meta },
+  });
+  cleanups.push(() => harness.close());
+  await harness.waitForReady();
+
+  expect(harness.extractText('dock')).not.toContain('Waiting output');
+  expect(harness.extractText('dock')).not.toContain('Kill PID');
+
+  harness.sendText('/tasks');
+  harness.sendKey('enter');
+  const tasks = await harness.waitForNode(n => n.k === 'picker' && n.p.title === 'Tasks & live processes' &&
+    String(n.p.subtitle).includes('1 MCP helper(s)'));
+  expect(tasks.p.tab).toBe('all');
+
+  harness.sendAction(tasks.id, 'tab', { value: 'mcp' });
+  const mcp = await harness.waitForNode(n => n.id === tasks.id && n.p.tab === 'mcp');
+  const renderedMcp = JSON.stringify(mcp.p);
+  expect(renderedMcp).toContain('browsermcp');
+  for (const hidden of ['main.js', 'pnpm', 'fixture-browser-env']) {
+    expect(renderedMcp).not.toContain(hidden);
+    expect(harness.extractText('layer')).not.toContain(hidden);
+  }
+
+  harness.sendKey('esc');
+  await harness.waitForNode(n => n.id === 'dock.shell.composer.line.draft' && n.p.sendable === true);
+  await Bun.sleep(250);
+  const idleScans = await readFile(scans, 'utf8');
+  await Bun.sleep(1_150);
+  expect(await readFile(scans, 'utf8')).toBe(idleScans);
+
+  await writeFile(includeTask, '');
+  harness.sendText('/fixture-status');
+  harness.sendKey('enter');
+  await harness.waitForText('Waiting output:', 'dock');
+  expect(harness.extractText('dock')).toContain('/example/editor/build');
+  harness.sendText('/tasks');
+  harness.sendKey('enter');
+  const sessionTasks = await harness.waitForNode(n => n.id === tasks.id && n.p.tab === 'live');
+  expect(JSON.stringify(sessionTasks.p)).toContain('/example/editor/build.js');
+}, 15_000);

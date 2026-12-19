@@ -12,6 +12,7 @@ import {
   parseDescendantPsOutput,
   parseWindowsProcessJson,
   readNativeMcpProcessCommands,
+  readPluginMcpProcessCommands,
   readTaskLogTail,
 } from '../src/task-monitor';
 
@@ -164,6 +165,99 @@ describe('task-monitor live process tree helpers', () => {
     const commands = readNativeMcpProcessCommands(file);
     expect(commands).toEqual([{ name: 'active', command: 'node', args: ['bridge.js'] }]);
     expect(parseDescendantPsOutput('110 100 110 S 00:03 node disabled.js', 100, commands)[0]?.category).toBe('session');
+  });
+
+  test('classifies exec-rewritten launcher MCP servers via configured stems and inherits children', () => {
+    const commands = [
+      { name: 'browsermcp', command: '/home/user/.browsermcp/bin/browsermcp-launcher', args: ['stdio'] },
+      { name: 'editor-bridge', command: '/opt/bin/editor-bridge-launcher', args: ['serve'] },
+    ];
+    const browserCmd = '/home/user/.local/share/mise/installs/node/26.14.0/bin/node /home/user/.local/share/pnpm/store/v11/links/@jackwener/browsermcp/0.0.44/hash/node_modules/@jackwener/browsermcp/dist/src/main.js stdio';
+    const samplePs = [
+      '  500   1   500 Ss  01:20 agy acp --sandbox',
+      `  510 500   500 Sl  01:19 ${browserCmd}`,
+      '  511 510   500 Sl  01:18 /usr/bin/chromium --remote-debugging-port=9222',
+      '  520 500   500 Sl  01:19 /opt/bin/node /opt/lib/node_modules/@acme/editor-bridge/dist/main.js serve',
+      '  521 500   521 Sl  00:10 /opt/bin/node /opt/lib/node_modules/@acme/editor-bridge/dist/main.js test',
+      '  522 500   522 Sl  00:10 /opt/bin/node /opt/example/build.js serve',
+    ].join('\n');
+    const tree = parseDescendantPsOutput(samplePs, 500, commands);
+    expect(tree.filter(item => item.category === 'mcp').map(item => item.pid)).toEqual([510, 511, 520]);
+    expect(tree.filter(item => item.category === 'session').map(item => item.pid)).toEqual([521, 522]);
+    expect(tree.find(item => item.pid === 510)?.summary).toBe('MCP helper · browsermcp');
+    expect(tree.find(item => item.pid === 510)?.commandLine).not.toContain('pnpm');
+    expect(tree.find(item => item.pid === 511)?.summary).toBe('MCP helper · browsermcp (child)');
+    expect(tree.find(item => item.pid === 511)?.commandLine).not.toContain('chromium');
+    expect(tree.find(item => item.pid === 520)?.summary).toBe('MCP helper · editor-bridge');
+    expect(tree.find(item => item.pid === 520)?.commandLine).not.toContain('main.js');
+  });
+
+  test('heuristic matching recognizes node_modules MCP packages and modern executors without hiding dev commands', () => {
+    const samplePs = [
+      '  500   1   500 Ss  01:20 agy acp --sandbox',
+      '  510 500   500 Sl  00:30 /opt/node/bin/node /opt/pnpm/node_modules/@jackwener/browsermcp/dist/src/main.js stdio',
+      '  511 500   500 Sl  00:30 bunx @playwright/mcp@latest',
+      '  512 500   500 Sl  00:30 pnpm dlx mcp-server-fetch',
+      '  513 500   500 Sl  00:30 yarn dlx workspace-mcp',
+      '  514 500   500 Sl  00:30 pnpm exec mcp-server-git',
+      '  515 500   500 Sl  00:30 tsx /opt/pkg/node_modules/some-mcp/src/index.ts',
+      '  520 500   520 Sl  00:10 node ./scripts/my-mcp-test.js',
+      '  521 500   521 Sl  00:10 /opt/node/bin/node /opt/pnpm/node_modules/@jackwener/browsermcp/dist/src/main.js test',
+      '  522 500   522 Sl  00:10 bun run build',
+      '  523 500   523 Sl  00:10 pnpm exec vite',
+    ].join('\n');
+    const tree = parseDescendantPsOutput(samplePs, 500);
+    expect(tree.filter(item => item.category === 'mcp').map(item => item.pid)).toEqual([510, 511, 512, 513, 514, 515]);
+    expect(tree.filter(item => item.category === 'session').map(item => item.pid)).toEqual([520, 521, 522, 523]);
+    expect(tree.find(item => item.pid === 510)?.summary).toBe('MCP helper · jackwener-browsermcp');
+    expect(tree.find(item => item.pid === 510)?.commandLine).not.toContain('main.js');
+    expect(tree.find(item => item.pid === 511)?.summary).toBe('MCP helper · playwright-mcp');
+    expect(tree.find(item => item.pid === 512)?.summary).toBe('MCP helper · mcp-server-fetch');
+    expect(tree.find(item => item.pid === 513)?.summary).toBe('MCP helper · workspace-mcp');
+    expect(tree.find(item => item.pid === 514)?.summary).toBe('MCP helper · mcp-server-git');
+    expect(tree.find(item => item.pid === 515)?.summary).toBe('MCP helper · some-mcp');
+  });
+
+  test('readPluginMcpProcessCommands loads enabled plugin stdio configs safely and skips invalid entries', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-tern-plugin-mcp-'));
+    tempDirs.push(root);
+    const enabledDir = join(root, 'enabled');
+    const fallbackDir = join(root, 'fallback');
+    const disabledDir = join(root, 'disabled');
+    const brokenDir = join(root, 'broken');
+    const oversizedDir = join(root, 'oversized');
+    for (const dir of [enabledDir, fallbackDir, disabledDir, brokenDir, oversizedDir]) mkdirSync(dir, { recursive: true });
+
+    writeFileSync(join(enabledDir, 'mcp.json'), JSON.stringify({
+      mcpServers: {
+        stdioTool: { command: 'node', args: ['srv.js'] },
+        remoteTool: { type: 'http', url: 'https://example.invalid' },
+        nulTool: { command: 'node', args: ['bad\0arg'] },
+      },
+    }));
+    writeFileSync(join(enabledDir, 'mcp_config.json'), JSON.stringify({
+      mcpServers: { shadowed: { command: 'node', args: ['shadowed.js'] } },
+    }));
+    writeFileSync(join(fallbackDir, 'mcp_config.json'), JSON.stringify({
+      mcpServers: { bridge: { command: '/opt/bin/bridge', args: ['stdio'] } },
+    }));
+    writeFileSync(join(disabledDir, 'mcp.json'), JSON.stringify({
+      mcpServers: { off: { command: 'node', args: ['off.js'] } },
+    }));
+    writeFileSync(join(brokenDir, 'mcp.json'), '{broken');
+    writeFileSync(join(oversizedDir, 'mcp.json'), 'x'.repeat(1024 * 1024 + 10));
+
+    const commands = readPluginMcpProcessCommands([
+      { name: 'alpha', path: enabledDir, enabled: true },
+      { name: 'beta', path: fallbackDir, enabled: true },
+      { name: 'gamma', path: disabledDir, enabled: false },
+      { name: 'delta', path: brokenDir, enabled: true },
+      { name: 'epsilon', path: oversizedDir, enabled: true },
+    ]);
+    expect(commands).toEqual([
+      { name: 'alpha_stdioTool', command: 'node', args: ['srv.js'] },
+      { name: 'beta_bridge', command: '/opt/bin/bridge', args: ['stdio'] },
+    ]);
   });
 
   test('extracts safe session background task log paths and reads bounded tail output', async () => {

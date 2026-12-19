@@ -147,6 +147,67 @@ test('native settings with parenthesized reasoning effort inherits both model an
   expect(harness.extractText('main')).not.toContain('saved agy model is unavailable');
 });
 
+test('versioned saved Gemini label matches unversioned ACP display label without warning', async () => {
+  const { iso, log } = await setup();
+  await writeNativeSettings(iso, JSON.stringify({ model: 'Gemini 4 Hydrogen (High)' }));
+  iso.env.AGY_E2E_CONFIG_OVERRIDE = JSON.stringify([{
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-4-neon-high',
+    options: [
+      { value: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+      { value: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
+      { value: 'gemini-4-hydrogen-high', name: 'Gemini Hydrogen (High)' },
+    ],
+  }]);
+  const harness = await launch(iso, log);
+  await status(harness, 'model=gemini-4-hydrogen-high');
+  const seen = await records(log);
+  expect(seen.filter(r => r.event === 'session/set_config_option').map(r => [r.configId, r.value]))
+    .toEqual([['model', 'gemini-4-hydrogen-high']]);
+  expect(harness.extractText('main')).not.toContain('saved agy model is unavailable');
+});
+
+test('versioned saved Gemini label resolves split base model and rejects ambiguous versionless matches', async () => {
+  const split = await setup();
+  await writeNativeSettings(split.iso, JSON.stringify({ model: 'Gemini 4 Hydrogen (Low)' }));
+  split.iso.env.AGY_E2E_CONFIG_OVERRIDE = JSON.stringify([
+    {
+      id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture-small',
+      options: [
+        { value: 'fixture-small', name: 'Small synthetic model' },
+        { value: 'hydrogen-base', name: 'Gemini Hydrogen' },
+      ],
+    },
+    {
+      id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: 'high',
+      options: [
+        { value: 'low', name: 'Low' },
+        { value: 'high', name: 'High' },
+      ],
+    },
+  ]);
+  const splitHarness = await launch(split.iso, split.log);
+  await status(splitHarness, 'model=hydrogen-base, thought_level=low');
+  expect((await records(split.log)).filter(r => r.event === 'session/set_config_option').map(r => [r.configId, r.value]))
+    .toEqual([['model', 'hydrogen-base'], ['thought_level', 'low']]);
+  expect(splitHarness.extractText('main')).not.toContain('saved agy model is unavailable');
+  await splitHarness.close();
+
+  const ambiguous = await setup();
+  await writeNativeSettings(ambiguous.iso, JSON.stringify({ model: 'Gemini Hydrogen (High)' }));
+  ambiguous.iso.env.AGY_E2E_CONFIG_OVERRIDE = JSON.stringify([{
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture-small',
+    options: [
+      { value: 'fixture-small', name: 'Small synthetic model' },
+      { value: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+      { value: 'gemini-5-hydrogen-high', name: 'Gemini 5 Hydrogen (High)' },
+    ],
+  }]);
+  const ambiguousHarness = await launch(ambiguous.iso, ambiguous.log);
+  await status(ambiguousHarness, 'model=fixture-small');
+  expect((await records(ambiguous.log)).filter(r => r.event === 'session/set_config_option')).toEqual([]);
+  await ambiguousHarness.close();
+}, 15_000);
+
 function advertiseNeon(iso: IsolatedEnv) {
   iso.env.AGY_E2E_CONFIG_OVERRIDE = JSON.stringify([{
     id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture-small',

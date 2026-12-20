@@ -14,8 +14,26 @@ const WINDOWS_PROCESS_QUERY =
   '@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,CreationDate) | ConvertTo-Json -Compress';
 
 const MCP_CMD_RE = /(?:^|[\/\s"'])(?:mcp[-_]server[^\s"']*|playwright-mcp|@playwright\/mcp|duckduckgo-mcp-server|rea-agents[^\s"']*|"rea"\s+mcp|rea\s+mcp)(?:$|\s|["'@])|\buvx\s+(?:--[^\s]+\s+)*[^\s]*mcp[^\s]*|\bnpx\b[^\n]*\bmcp\b|\bnpm\s+exec\b[^\n]*\bmcp\b/i;
-const MCP_BIN_NAME_RE = /(?:^|[-_])mcp(?:[-_]server)?(?:\.[cm]?js|\.py|\.exe)?$/i;
-const RUNTIME_BIN_RE = /^(?:node|deno|python|python3|uv|uvx)$/i;
+const MCP_BIN_NAME_RE = /(?:^|[-_])mcp(?:[-_]server)?(?:\.[cm]?js|\.ts|\.py|\.exe)?$/i;
+const MCP_PACKAGE_BOUNDARY_RE = /(?:^|[-_])mcp(?:[-_]|$)/i;
+const MCP_PACKAGE_SUFFIX_RE = /^[a-z0-9][a-z0-9._-]*mcp$/i;
+const MCP_MODE_ARG_RE = /^(?:stdio|mcp)$/i;
+const RUNTIME_BIN_RE = /^(?:node|deno|bun|bunx|tsx|python|python3|uv|uvx|npx|npm|pnpm|yarn)$/i;
+const EXECUTOR_SUBCOMMANDS = new Map<string, ReadonlySet<string>>([
+  ['npm', new Set(['exec', 'x'])],
+  ['pnpm', new Set(['exec', 'dlx'])],
+  ['yarn', new Set(['exec', 'dlx'])],
+  ['uv', new Set(['tool', 'run', 'uvx'])],
+  ['bun', new Set(['x', 'run'])],
+]);
+const RUNTIME_VALUE_FLAGS = new Set([
+  '-p', '--package', '--from', '--with', '--with-editable',
+  '--dir', '-C', '--cwd', '--prefix', '--python', '--registry',
+  '--config', '--env-file', '--conditions', '--loader', '--import',
+  '-r', '--require',
+]);
+const RUNTIME_EVAL_FLAGS = new Set(['-e', '--eval', '-c', '--command']);
+const LAUNCHER_SUFFIX_RE = /(?:-launcher|-wrapper|-cli|-bin)?(?:\.(?:sh|js|mjs|cjs|ts|py|exe))?$/i;
 const SHELL_WRAPPER_RE = /^(?:\/bin\/|\/usr\/bin\/)?(?:ba|z|da)?sh\s+-[a-z]*c\s+(['"]?)(.+)\1$/;
 const BG_TASK_ID_RE = /background task with task id:\s*(?:[0-9a-f-]+\/)?(task-[\w-]+)/i;
 const BG_LOG_URI_RE = /Task logs are available at:\s*(file:\/\/[^\s\n]+|(?:\/|[A-Za-z]:[\\/])[^\s\n]+\.log)/i;
@@ -40,18 +58,31 @@ export interface McpProcessCommand {
   args: readonly string[];
 }
 
+export interface PluginMcpSource {
+  name: string;
+  path: string;
+  enabled: boolean;
+}
+
+interface RuntimeScriptInvocation {
+  executable: string;
+  target: string;
+  targetBase: string;
+  packageName?: string;
+  trailingArgs: string[];
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Snapshot native stdio launch commands for monitoring. Malformed entries are ignored independently. */
-export function readNativeMcpProcessCommands(path = join(homedir(), '.gemini', 'config', 'mcp_config.json')): McpProcessCommand[] {
+function readMcpConfigFileResult(path: string, namePrefix = ''): { found: boolean; commands: McpProcessCommand[] } {
   const limit = 1024 * 1024;
   try {
     const fd = openSync(path, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NONBLOCK));
     try {
       const st = fstatSync(fd);
-      if (!st.isFile() || st.size > limit) return [];
+      if (!st.isFile() || st.size > limit) return { found: false, commands: [] };
       const buffer = Buffer.alloc(st.size + 1);
       let length = 0;
       while (length < buffer.length) {
@@ -59,9 +90,9 @@ export function readNativeMcpProcessCommands(path = join(homedir(), '.gemini', '
         if (!count) break;
         length += count;
       }
-      if (length !== st.size) return [];
+      if (length !== st.size) return { found: false, commands: [] };
       const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)));
-      if (!record(raw) || !record(raw.mcpServers)) return [];
+      if (!record(raw) || !record(raw.mcpServers)) return { found: false, commands: [] };
       const commands: McpProcessCommand[] = [];
       for (const [name, value] of Object.entries(raw.mcpServers)) {
         if (!record(value) || (value.disabled !== undefined && value.disabled !== false) || value.enabled === false ||
@@ -69,15 +100,39 @@ export function readNativeMcpProcessCommands(path = join(homedir(), '.gemini', '
             typeof value.command !== 'string' || !value.command.trim() || value.command.includes('\0')) continue;
         const args = value.args === undefined ? [] : value.args;
         if (!Array.isArray(args) || !args.every(arg => typeof arg === 'string' && !arg.includes('\0'))) continue;
-        commands.push({ name, command: value.command, args });
+        commands.push({ name: `${namePrefix}${name}`, command: value.command, args });
       }
-      return commands;
+      return { found: true, commands };
     } finally {
       closeSync(fd);
     }
   } catch {
-    return [];
+    return { found: false, commands: [] };
   }
+}
+
+export function readNativeMcpProcessCommands(path = join(homedir(), '.gemini', 'config', 'mcp_config.json')): McpProcessCommand[] {
+  return readMcpConfigFileResult(path).commands;
+}
+
+export function readPluginMcpProcessCommands(plugins: readonly PluginMcpSource[]): McpProcessCommand[] {
+  const commands: McpProcessCommand[] = [];
+  const seenNames = new Set<string>();
+  for (const plugin of plugins) {
+    if (!plugin.enabled || !plugin.path) continue;
+    const candidates = [join(plugin.path, 'mcp.json'), join(plugin.path, 'mcp_config.json')];
+    for (const candidate of candidates) {
+      const result = readMcpConfigFileResult(candidate, `${plugin.name}_`);
+      if (!result.found) continue;
+      for (const cmd of result.commands) {
+        if (seenNames.has(cmd.name)) continue;
+        seenNames.add(cmd.name);
+        commands.push(cmd);
+      }
+      break;
+    }
+  }
+  return commands;
 }
 
 export interface BackgroundTaskRef {
@@ -108,42 +163,112 @@ function stripShellQuotes(token: string): string {
   return token.replace(/^['"]+|['"]+$/g, '');
 }
 
-/** Determine whether a command string represents an `agy`-managed MCP server helper rather than a session command. */
+function stripPackageVersion(token: string): string {
+  const atIndex = token.lastIndexOf('@');
+  return atIndex > 0 ? token.slice(0, atIndex) : token;
+}
+
+function extractPackageNameFromPath(rawPath: string): string | undefined {
+  const normalized = rawPath.replace(/\\/g, '/');
+  let packageName: string | undefined;
+  const nodeModulesRe = /\/node_modules\/(?:(@[^/]+)\/)?([^/]+)\//g;
+  let match: RegExpExecArray | null;
+  while ((match = nodeModulesRe.exec(normalized)) !== null) {
+    const scope = match[1];
+    const name = match[2]!;
+    if (!scope && name.startsWith('.')) continue;
+    packageName = scope ? `${scope}/${name}` : name;
+  }
+  if (packageName) return packageName;
+  const sitePackagesRe = /\/site-packages\/([^/]+)\//g;
+  while ((match = sitePackagesRe.exec(normalized)) !== null) {
+    const name = match[1]!;
+    if (name === '__pycache__' || name.endsWith('.dist-info')) continue;
+    packageName = name;
+  }
+  return packageName;
+}
+
+function barePackageName(packageName: string): string {
+  const withoutVersion = stripPackageVersion(packageName);
+  const slashIndex = withoutVersion.lastIndexOf('/');
+  return (slashIndex >= 0 ? withoutVersion.slice(slashIndex + 1) : withoutVersion).toLowerCase();
+}
+
+function extractRuntimeScriptInvocation(tokens: readonly string[]): RuntimeScriptInvocation | undefined {
+  if (!tokens.length) return undefined;
+  const executable = tokens[0]!;
+  const base0 = basename(executable).toLowerCase().replace(/\.exe$/i, '');
+  if (!RUNTIME_BIN_RE.test(base0)) return undefined;
+  const subcommands = EXECUTOR_SUBCOMMANDS.get(base0);
+  let i = 1;
+  while (i < tokens.length) {
+    const token = tokens[i]!;
+    if (!token) { i++; continue; }
+    if (token === '--') { i++; break; }
+    if (token.startsWith('-')) {
+      if (RUNTIME_EVAL_FLAGS.has(token)) return undefined;
+      if (token === '-m' && (base0 === 'python' || base0 === 'python3')) { i++; break; }
+      if (RUNTIME_VALUE_FLAGS.has(token)) i += 2;
+      else i++;
+      continue;
+    }
+    if (subcommands?.has(token.toLowerCase())) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  const target = tokens[i];
+  if (!target) return undefined;
+  const cleanedTarget = stripPackageVersion(target);
+  return {
+    executable,
+    target,
+    targetBase: basename(cleanedTarget),
+    packageName: extractPackageNameFromPath(target),
+    trailingArgs: tokens.slice(i + 1),
+  };
+}
+
+function unwrapCommandTokens(commandLine: string): string[] {
+  const normalized = commandLine.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  const wrapped = SHELL_WRAPPER_RE.exec(normalized);
+  const inner = wrapped?.[2]?.trim() || normalized;
+  return inner.split(/\s+/).map(stripShellQuotes).filter(Boolean);
+}
+
+function isHeuristicMcpPackage(packageName: string, trailingArgs: readonly string[]): boolean {
+  const bare = barePackageName(packageName);
+  if (MCP_PACKAGE_BOUNDARY_RE.test(bare)) return true;
+  return MCP_PACKAGE_SUFFIX_RE.test(bare) && trailingArgs.some(arg => MCP_MODE_ARG_RE.test(arg));
+}
+
 export function isMcpHelperCommand(commandLine: string): boolean {
   const normalized = commandLine.replace(/\s+/g, ' ').trim();
   if (!normalized) return false;
   if (MCP_CMD_RE.test(normalized)) return true;
 
-  const wrapped = SHELL_WRAPPER_RE.exec(normalized);
-  const inner = wrapped?.[2]?.trim() || normalized;
-  const tokens = inner.split(/\s+/).map(stripShellQuotes).filter(Boolean);
+  const tokens = unwrapCommandTokens(normalized);
   if (!tokens.length) return false;
 
-  const cmd0 = tokens[0]!;
-  const base0 = basename(cmd0).replace(/\.exe$/i, '');
+  const base0 = basename(tokens[0]!).replace(/\.exe$/i, '');
   if (MCP_BIN_NAME_RE.test(base0)) return true;
   if (tokens[1]?.toLowerCase() === 'mcp') return true;
 
-  if (RUNTIME_BIN_RE.test(base0)) {
-    for (let i = 1; i < tokens.length; i++) {
-      const arg = tokens[i]!;
-      if (!arg || arg.startsWith('-')) continue;
-      const argBase = basename(arg);
-      if (MCP_BIN_NAME_RE.test(argBase)) return true;
-      if (tokens[i + 1]?.toLowerCase() === 'mcp') return true;
-      break;
-    }
-  }
+  const invocation = extractRuntimeScriptInvocation(tokens);
+  if (!invocation) return false;
+  if (MCP_BIN_NAME_RE.test(invocation.targetBase)) return true;
+  if (invocation.packageName && isHeuristicMcpPackage(invocation.packageName, invocation.trailingArgs)) return true;
+  if (invocation.trailingArgs[0]?.toLowerCase() === 'mcp') return true;
   return false;
 }
 
 function splitObservedCommand(commandLine: string, windows: boolean): string[] | undefined {
   if (!windows) {
-    // POSIX ps flattens argv and cannot reliably identify quoting or embedded spaces.
     return /["']/.test(commandLine) ? undefined : commandLine.split(/\s+/);
   }
-  // Win32_Process supplies the original Windows command line. Accept simple quoted
-  // paths and args, leaving embedded or escaped quotes to the compatibility fallback.
   const token = /(?:"([^"]*)"|([^\s"]+))(?:\s+|$)/gy;
   const args: string[] = [];
   while (token.lastIndex < commandLine.length) {
@@ -154,20 +279,40 @@ function splitObservedCommand(commandLine: string, windows: boolean): string[] |
   return args;
 }
 
+function configuredLauncherStems(def: McpProcessCommand, paths: { basename: (value: string) => string }): string[] {
+  const stems = new Set<string>();
+  const nameStem = def.name.trim().toLowerCase();
+  if (nameStem.length >= 3) stems.add(nameStem);
+  const cmdBase = paths.basename(def.command.trim()).toLowerCase().replace(LAUNCHER_SUFFIX_RE, '');
+  if (cmdBase.length >= 3) stems.add(cmdBase);
+  return [...stems];
+}
+
 function matchConfiguredMcp(commandLine: string, definitions: readonly McpProcessCommand[], windows: boolean): McpProcessCommand | undefined {
   if (!definitions.length) return undefined;
-  const [executable, ...args] = splitObservedCommand(commandLine, windows) ?? [];
+  const observed = splitObservedCommand(commandLine, windows);
+  if (!observed?.length) return undefined;
+  const [executable, ...args] = observed;
   if (!executable) return undefined;
   const paths = windows ? win32 : { basename, isAbsolute };
   const normalizeExecutable = (token: string) => windows ? token.toLowerCase().replace(/\.exe$/, '') : token;
   const actual = normalizeExecutable(executable);
-  return definitions.find(def => {
+  const exact = definitions.find(def => {
     const command = normalizeExecutable(def.command);
     if (!command || def.args.length !== args.length || !def.args.every((arg, i) => arg === args[i])) return false;
     const bare = paths.basename(command) === command;
-    // An argument-less bare executable is too broad (for example, a Node REPL).
     if (bare && !args.length) return false;
     return actual === command || (bare && paths.isAbsolute(actual) && paths.basename(actual) === command);
+  });
+  if (exact) return exact;
+
+  const invocation = extractRuntimeScriptInvocation(observed);
+  if (!invocation?.packageName) return undefined;
+  const pkgBare = barePackageName(invocation.packageName);
+  return definitions.find(def => {
+    if (def.args.length !== invocation.trailingArgs.length) return false;
+    if (!def.args.every((arg, i) => arg === invocation.trailingArgs[i])) return false;
+    return configuredLauncherStems(def, paths).includes(pkgBare);
   });
 }
 
@@ -179,32 +324,45 @@ function sanitizeMcpDisplayName(raw: string | undefined): string | undefined {
   return SAFE_MCP_NAME_RE.test(cleaned) ? cleaned : undefined;
 }
 
-/** Extract a safe, non-argument display name for a heuristic-matched MCP helper command. */
 function inferHeuristicMcpName(commandLine: string): string | undefined {
-  const normalized = commandLine.replace(/\s+/g, ' ').trim();
-  if (!normalized) return undefined;
-  const wrapped = SHELL_WRAPPER_RE.exec(normalized);
-  const inner = wrapped?.[2]?.trim() || normalized;
-  const tokens = inner.split(/\s+/).map(stripShellQuotes).filter(Boolean);
+  const tokens = unwrapCommandTokens(commandLine);
   if (!tokens.length) return undefined;
 
   const base0 = basename(tokens[0]!).replace(/\.exe$/i, '');
   if (MCP_BIN_NAME_RE.test(base0) || tokens[1]?.toLowerCase() === 'mcp') {
     return sanitizeMcpDisplayName(base0);
   }
+  const invocation = extractRuntimeScriptInvocation(tokens);
+  if (invocation) {
+    if (invocation.packageName && isHeuristicMcpPackage(invocation.packageName, invocation.trailingArgs)) {
+      return sanitizeMcpDisplayName(invocation.packageName);
+    }
+    const targetNoVer = stripPackageVersion(invocation.target);
+    const targetBase = basename(targetNoVer);
+    if (
+      MCP_BIN_NAME_RE.test(targetBase)
+      || /^mcp[-_]server/i.test(targetBase)
+      || /^@playwright\/mcp\b/i.test(targetNoVer)
+      || /^rea-agents\b/i.test(targetNoVer)
+      || invocation.trailingArgs[0]?.toLowerCase() === 'mcp'
+    ) {
+      return sanitizeMcpDisplayName(targetNoVer.startsWith('@') ? targetNoVer : targetBase);
+    }
+  }
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i]!;
     if (!token || token.startsWith('-')) continue;
-    if (/^(?:tool|uvx|exec)$/i.test(token)) continue;
-    const tokenBase = basename(token).replace(/@[^@]+$/, '');
+    if (/^(?:tool|uvx|exec|dlx|run)$/i.test(token)) continue;
+    const tokenNoVer = stripPackageVersion(token);
+    const tokenBase = basename(tokenNoVer);
     if (
       MCP_BIN_NAME_RE.test(tokenBase)
       || /^mcp[-_]server/i.test(tokenBase)
-      || /^@playwright\/mcp\b/i.test(token)
-      || /^rea-agents\b/i.test(token)
+      || /^@playwright\/mcp\b/i.test(tokenNoVer)
+      || /^rea-agents\b/i.test(tokenNoVer)
       || tokens[i + 1]?.toLowerCase() === 'mcp'
     ) {
-      return sanitizeMcpDisplayName(token.startsWith('@') ? token : tokenBase);
+      return sanitizeMcpDisplayName(tokenNoVer.startsWith('@') ? tokenNoVer : tokenBase);
     }
   }
   return undefined;

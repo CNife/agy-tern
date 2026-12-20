@@ -160,6 +160,7 @@ import {
   matchLiveProcessToToolStep,
   matchToolStepToLiveProcess,
   readNativeMcpProcessCommands,
+  readPluginMcpProcessCommands,
   readTaskLogTail,
   type McpProcessCommand,
   type LiveProcessInfo,
@@ -1732,6 +1733,12 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     }
   }
 
+  function refreshMcpProcessCommands(): void {
+    const native = readNativeMcpProcessCommands();
+    const plugin = readPluginMcpProcessCommands(pluginsList);
+    mcpProcessCommands = plugin.length ? [...native, ...plugin] : native;
+  }
+
   function loadExtensions(kind: 'mcp' | 'plugins' | 'agents'): void {
     extAbort?.abort();
     const request = new AbortController();
@@ -1745,6 +1752,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
         ? listPlugins({ ...options, signal }, request.signal).then(rows => {
           pluginsList = rows;
           discoverPlugins = listDiscoverPlugins(new Set(rows.map(p => p.name)));
+          refreshMcpProcessCommands();
         })
         : listAgents({ ...options, signal }, request.signal).then(rows => { agentsList = rows; });
     void task.catch(error => {
@@ -1792,7 +1800,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     }
     runExtAction(async reqSignal => {
       await addMcpServer({ ...options, signal }, spec, reqSignal);
-      mcpProcessCommands = readNativeMcpProcessCommands();
+      refreshMcpProcessCommands();
       mcpServers = await listMcpServers({ ...options, signal }, reqSignal);
       if (!quitting) {
         pickerSelected = spec.name;
@@ -1824,7 +1832,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
   function runRemoveMcp(name: string): void {
     runExtAction(async reqSignal => {
       await removeMcpServer({ ...options, signal }, name, reqSignal);
-      mcpProcessCommands = readNativeMcpProcessCommands();
+      refreshMcpProcessCommands();
       mcpServers = await listMcpServers({ ...options, signal }, reqSignal);
       if (!quitting) {
         pickerSelected = mcpServers[0]?.name ?? '';
@@ -1839,6 +1847,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       await setPluginEnabled({ ...options, signal }, name, enable, reqSignal);
       pluginsList = await listPlugins({ ...options, signal }, reqSignal);
       discoverPlugins = listDiscoverPlugins(new Set(pluginsList.map(p => p.name)));
+      refreshMcpProcessCommands();
       if (panel?.kind === 'mcp') {
         mcpServers = await listMcpServers({ ...options, signal }, reqSignal);
       }
@@ -1890,6 +1899,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       await installPlugin({ ...options, signal }, target, reqSignal);
       pluginsList = await listPlugins({ ...options, signal }, reqSignal);
       discoverPlugins = listDiscoverPlugins(new Set(pluginsList.map(p => p.name)));
+      refreshMcpProcessCommands();
       if (!quitting) {
         openPanel({ kind: 'plugins' });
         showToast('Installed plugin', target.trim());
@@ -1902,6 +1912,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       await uninstallPlugin({ ...options, signal }, name, reqSignal);
       pluginsList = await listPlugins({ ...options, signal }, reqSignal);
       discoverPlugins = listDiscoverPlugins(new Set(pluginsList.map(p => p.name)));
+      refreshMcpProcessCommands();
       if (!quitting) {
         pickerSelected = pluginsList[0]?.name ?? '';
         openPanel({ kind: 'plugins' });
@@ -1915,6 +1926,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       const out = await importPlugins({ ...options, signal }, source, reqSignal);
       pluginsList = await listPlugins({ ...options, signal }, reqSignal);
       discoverPlugins = listDiscoverPlugins(new Set(pluginsList.map(p => p.name)));
+      refreshMcpProcessCommands();
       if (!quitting) {
         openPanel({ kind: 'plugins' });
         showToast('Imported plugins', out.split(/\r?\n/)[0] || source.trim());
@@ -3457,7 +3469,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     surface?.focus(targetFocus);
     if (next.kind === 'report') loadReport(next.report);
     if (next.kind === 'tasks' || next.kind === 'task-inspect') {
-      mcpProcessCommands = readNativeMcpProcessCommands();
+      refreshMcpProcessCommands();
       refreshLiveProcesses();
     }
     if (next.kind === 'commits') loadCommitHistory();
@@ -5989,7 +6001,12 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       if (!quitting && branch) { gitBranch = branch; render(); }
     });
     void listPlugins({ ...options, signal }).then(rows => {
-      if (!quitting && rows.length) { pluginsList = rows; render(); }
+      if (!quitting && rows.length) {
+        pluginsList = rows;
+        refreshMcpProcessCommands();
+        if (agent?.pid) refreshLiveProcesses();
+        render();
+      }
     }).catch(() => {});
     if (launch?.openAccount) {
       openPanel({ kind: 'account' });
@@ -6203,7 +6220,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
         clearSlowStartupHint();
         if (quitting) { await connected.close(); return; }
         agent = connected;
-        mcpProcessCommands = readNativeMcpProcessCommands();
+        refreshMcpProcessCommands();
         refreshLiveProcesses();
         agentConnecting = false;
         startupDetailHint = '';

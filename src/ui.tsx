@@ -2902,6 +2902,13 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     const nativeSaved = rawNativeModel ? parseSavedAgyModelSetting(rawNativeModel) : undefined;
     const preferredModel = requestedModel ?? restoredId ?? nativeSaved?.raw;
     const orchestratorAliasRe = /^orchestrator \((?:gemini(?:\s+\d+(?:\.\d+)?)?\s+)?([^()]+)\)$/i;
+    const geminiVersionRe = /^gemini\s+\d+(?:\.\d+)?\s+/i;
+    const toOptionSlug = (label: string) =>
+      label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const normalizeGeminiLabel = (label: string) =>
+      label.trim().toLowerCase().replace(geminiVersionRe, 'gemini ');
+    const singleMatch = <T,>(items: readonly T[]): T | undefined =>
+      items.length === 1 ? items[0] : undefined;
 
     const matchOptionValue = (
       opt: SessionConfigOption,
@@ -2913,24 +2920,44 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       const exactId = values.find(val => val.value === wanted);
       if (exactId) return exactId;
       const lowerWanted = wanted.toLowerCase();
-      const labels = values.filter(val => val.name.toLowerCase() === lowerWanted);
-      if (labels.length === 1) return labels[0];
-      if (!explicit && fallbackBase && fallbackBase.toLowerCase() !== lowerWanted) {
-        const lowerBase = fallbackBase.toLowerCase();
-        const baseLabels = values.filter(val => val.name.toLowerCase() === lowerBase);
-        if (baseLabels.length === 1) return baseLabels[0];
+      const exactLabel = singleMatch(values.filter(val => val.name.toLowerCase() === lowerWanted));
+      if (exactLabel) return exactLabel;
+      if (explicit) return undefined;
+
+      const isModelOpt = opt.category === 'model' || opt.id === 'model';
+      if (isModelOpt) {
+        const wantedSlug = toOptionSlug(wanted);
+        if (wantedSlug) {
+          const bySlug = singleMatch(values.filter(val => val.value.toLowerCase() === wantedSlug));
+          if (bySlug) return bySlug;
+        }
+        const normalizedWanted = normalizeGeminiLabel(wanted);
+        const byVersionlessLabel = singleMatch(values.filter(val => normalizeGeminiLabel(val.name) === normalizedWanted));
+        if (byVersionlessLabel) return byVersionlessLabel;
       }
-      if (!explicit) {
-        const aliasTarget = orchestratorAliasRe.exec(fallbackBase ?? wanted)?.[1]?.trim().toLowerCase();
-        if (aliasTarget) {
-          const aliases = values.filter(val => {
-            const candidate = orchestratorAliasRe.exec(val.name)?.[1]?.trim().toLowerCase();
-            return candidate === aliasTarget || val.value.toLowerCase() === `gemini-pro-orchestrator-${aliasTarget}`;
-          });
-          if (aliases.length === 1) return aliases[0];
+
+      if (fallbackBase && fallbackBase.toLowerCase() !== lowerWanted) {
+        const lowerBase = fallbackBase.toLowerCase();
+        const baseLabel = singleMatch(values.filter(val => val.name.toLowerCase() === lowerBase));
+        if (baseLabel) return baseLabel;
+        if (isModelOpt) {
+          const baseSlug = toOptionSlug(fallbackBase);
+          if (baseSlug) {
+            const byBaseSlug = singleMatch(values.filter(val => val.value.toLowerCase() === baseSlug));
+            if (byBaseSlug) return byBaseSlug;
+          }
+          const normalizedBase = normalizeGeminiLabel(fallbackBase);
+          const byVersionlessBase = singleMatch(values.filter(val => normalizeGeminiLabel(val.name) === normalizedBase));
+          if (byVersionlessBase) return byVersionlessBase;
         }
       }
-      return undefined;
+
+      const aliasTarget = orchestratorAliasRe.exec(fallbackBase ?? wanted)?.[1]?.trim().toLowerCase();
+      if (!aliasTarget) return undefined;
+      return singleMatch(values.filter(val => {
+        const candidate = orchestratorAliasRe.exec(val.name)?.[1]?.trim().toLowerCase();
+        return candidate === aliasTarget || val.value.toLowerCase() === `gemini-pro-orchestrator-${aliasTarget}`;
+      }));
     };
 
     const requests: Array<{

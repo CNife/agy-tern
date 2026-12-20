@@ -201,14 +201,19 @@ describe('task-monitor live process tree helpers', () => {
       '  513 500   500 Sl  00:30 yarn dlx workspace-mcp',
       '  514 500   500 Sl  00:30 pnpm exec mcp-server-git',
       '  515 500   500 Sl  00:30 tsx /opt/pkg/node_modules/some-mcp/src/index.ts',
+      '  516 500   500 Sl  00:30 bunx @jackwener/browsermcp@latest stdio',
+      '  517 500   500 Sl  00:30 python3 -m browsermcp stdio',
+      '  518 500   500 Sl  00:30 node node_modules/@jackwener/browsermcp/dist/src/main.js stdio',
       '  520 500   520 Sl  00:10 node ./scripts/my-mcp-test.js',
       '  521 500   521 Sl  00:10 /opt/node/bin/node /opt/pnpm/node_modules/@jackwener/browsermcp/dist/src/main.js test',
       '  522 500   522 Sl  00:10 bun run build',
       '  523 500   523 Sl  00:10 pnpm exec vite',
+      '  524 500   524 Sl  00:10 pnpm dlx @jackwener/browsermcp@latest test',
+      '  525 500   525 Sl  00:10 node --eval=console.log(1) stdio',
     ].join('\n');
     const tree = parseDescendantPsOutput(samplePs, 500);
-    expect(tree.filter(item => item.category === 'mcp').map(item => item.pid)).toEqual([510, 511, 512, 513, 514, 515]);
-    expect(tree.filter(item => item.category === 'session').map(item => item.pid)).toEqual([520, 521, 522, 523]);
+    expect(tree.filter(item => item.category === 'mcp').map(item => item.pid)).toEqual([510, 511, 512, 513, 514, 515, 516, 517, 518]);
+    expect(tree.filter(item => item.category === 'session').map(item => item.pid)).toEqual([520, 521, 522, 523, 524, 525]);
     expect(tree.find(item => item.pid === 510)?.summary).toBe('MCP helper · jackwener-browsermcp');
     expect(tree.find(item => item.pid === 510)?.commandLine).not.toContain('main.js');
     expect(tree.find(item => item.pid === 511)?.summary).toBe('MCP helper · playwright-mcp');
@@ -216,6 +221,9 @@ describe('task-monitor live process tree helpers', () => {
     expect(tree.find(item => item.pid === 513)?.summary).toBe('MCP helper · workspace-mcp');
     expect(tree.find(item => item.pid === 514)?.summary).toBe('MCP helper · mcp-server-git');
     expect(tree.find(item => item.pid === 515)?.summary).toBe('MCP helper · some-mcp');
+    expect(tree.find(item => item.pid === 516)?.summary).toBe('MCP helper · jackwener-browsermcp');
+    expect(tree.find(item => item.pid === 517)?.summary).toBe('MCP helper · browsermcp');
+    expect(tree.find(item => item.pid === 518)?.summary).toBe('MCP helper · jackwener-browsermcp');
   });
 
   test('readPluginMcpProcessCommands loads enabled plugin stdio configs safely and skips invalid entries', () => {

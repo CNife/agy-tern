@@ -206,7 +206,21 @@ test('versioned saved Gemini label resolves split base model and rejects ambiguo
   await status(ambiguousHarness, 'model=fixture-small');
   expect((await records(ambiguous.log)).filter(r => r.event === 'session/set_config_option')).toEqual([]);
   await ambiguousHarness.close();
-}, 15_000);
+
+  const conflicting = await setup();
+  await writeNativeSettings(conflicting.iso, JSON.stringify({ model: 'Gemini 4 Hydrogen (High)' }));
+  conflicting.iso.env.AGY_E2E_CONFIG_OVERRIDE = JSON.stringify([{
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture-small',
+    options: [
+      { value: 'fixture-small', name: 'Small synthetic model' },
+      { value: 'opaque-v5-hydrogen', name: 'Gemini 5 Hydrogen (High)' },
+    ],
+  }]);
+  const conflictingHarness = await launch(conflicting.iso, conflicting.log);
+  await status(conflictingHarness, 'model=fixture-small');
+  expect((await records(conflicting.log)).filter(r => r.event === 'session/set_config_option')).toEqual([]);
+  await conflictingHarness.close();
+}, 20_000);
 
 function advertiseNeon(iso: IsolatedEnv) {
   iso.env.AGY_E2E_CONFIG_OVERRIDE = JSON.stringify([{

@@ -1784,6 +1784,7 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
   function toggleMcp(name: string, enable: boolean): void {
     runExtAction(async reqSignal => {
       await setMcpServerEnabled({ ...options, signal }, name, enable, reqSignal);
+      refreshMcpProcessCommands();
       mcpServers = await listMcpServers({ ...options, signal }, reqSignal);
       if (!quitting) showToast(`${name} ${enable ? 'enabled' : 'disabled'}`, 'Applies to new agy sessions');
     });
@@ -2914,11 +2915,18 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
     const nativeSaved = rawNativeModel ? parseSavedAgyModelSetting(rawNativeModel) : undefined;
     const preferredModel = requestedModel ?? restoredId ?? nativeSaved?.raw;
     const orchestratorAliasRe = /^orchestrator \((?:gemini(?:\s+\d+(?:\.\d+)?)?\s+)?([^()]+)\)$/i;
-    const geminiVersionRe = /^gemini\s+\d+(?:\.\d+)?\s+/i;
+    const geminiVersionRe = /^gemini\s+(\d+(?:\.\d+)?)\s+/i;
     const toOptionSlug = (label: string) =>
       label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const extractGeminiVersion = (label: string): string | undefined =>
+      geminiVersionRe.exec(label.trim())?.[1];
     const normalizeGeminiLabel = (label: string) =>
-      label.trim().toLowerCase().replace(geminiVersionRe, 'gemini ');
+      label.trim().toLowerCase().replace(/\s+/g, ' ').replace(geminiVersionRe, 'gemini ');
+    const versionCompatible = (savedLabel: string, optionLabel: string): boolean => {
+      const savedVer = extractGeminiVersion(savedLabel);
+      const optionVer = extractGeminiVersion(optionLabel);
+      return !savedVer || !optionVer || savedVer === optionVer;
+    };
     const singleMatch = <T,>(items: readonly T[]): T | undefined =>
       items.length === 1 ? items[0] : undefined;
 
@@ -2937,15 +2945,20 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
       if (explicit) return undefined;
 
       const isModelOpt = opt.category === 'model' || opt.id === 'model';
-      if (isModelOpt) {
-        const wantedSlug = toOptionSlug(wanted);
-        if (wantedSlug) {
-          const bySlug = singleMatch(values.filter(val => val.value.toLowerCase() === wantedSlug));
+      const matchFuzzyModel = (candidate: string) => {
+        const slug = toOptionSlug(candidate);
+        if (slug) {
+          const bySlug = singleMatch(values.filter(val => val.value.toLowerCase() === slug));
           if (bySlug) return bySlug;
         }
-        const normalizedWanted = normalizeGeminiLabel(wanted);
-        const byVersionlessLabel = singleMatch(values.filter(val => normalizeGeminiLabel(val.name) === normalizedWanted));
-        if (byVersionlessLabel) return byVersionlessLabel;
+        const normalized = normalizeGeminiLabel(candidate);
+        return singleMatch(values.filter(val =>
+          normalizeGeminiLabel(val.name) === normalized && versionCompatible(candidate, val.name)));
+      };
+
+      if (isModelOpt) {
+        const fuzzy = matchFuzzyModel(wanted);
+        if (fuzzy) return fuzzy;
       }
 
       if (fallbackBase && fallbackBase.toLowerCase() !== lowerWanted) {
@@ -2953,14 +2966,8 @@ export async function runNativeChat(options: AgentOptions, launch?: ChatLaunchSt
         const baseLabel = singleMatch(values.filter(val => val.name.toLowerCase() === lowerBase));
         if (baseLabel) return baseLabel;
         if (isModelOpt) {
-          const baseSlug = toOptionSlug(fallbackBase);
-          if (baseSlug) {
-            const byBaseSlug = singleMatch(values.filter(val => val.value.toLowerCase() === baseSlug));
-            if (byBaseSlug) return byBaseSlug;
-          }
-          const normalizedBase = normalizeGeminiLabel(fallbackBase);
-          const byVersionlessBase = singleMatch(values.filter(val => normalizeGeminiLabel(val.name) === normalizedBase));
-          if (byVersionlessBase) return byVersionlessBase;
+          const fuzzyBase = matchFuzzyModel(fallbackBase);
+          if (fuzzyBase) return fuzzyBase;
         }
       }
 

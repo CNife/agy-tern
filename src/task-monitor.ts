@@ -171,7 +171,7 @@ function stripPackageVersion(token: string): string {
 function extractPackageNameFromPath(rawPath: string): string | undefined {
   const normalized = rawPath.replace(/\\/g, '/');
   let packageName: string | undefined;
-  const nodeModulesRe = /\/node_modules\/(?:(@[^/]+)\/)?([^/]+)\//g;
+  const nodeModulesRe = /(?:^|\/)node_modules\/(?:(@[^/]+)\/)?([^/]+)\//g;
   let match: RegExpExecArray | null;
   while ((match = nodeModulesRe.exec(normalized)) !== null) {
     const scope = match[1];
@@ -180,13 +180,26 @@ function extractPackageNameFromPath(rawPath: string): string | undefined {
     packageName = scope ? `${scope}/${name}` : name;
   }
   if (packageName) return packageName;
-  const sitePackagesRe = /\/site-packages\/([^/]+)\//g;
+  const sitePackagesRe = /(?:^|\/)site-packages\/([^/]+)\//g;
   while ((match = sitePackagesRe.exec(normalized)) !== null) {
     const name = match[1]!;
     if (name === '__pycache__' || name.endsWith('.dist-info')) continue;
     packageName = name;
   }
   return packageName;
+}
+
+const DIRECT_PACKAGE_EXECUTORS = new Set(['npx', 'bunx', 'uvx']);
+const PACKAGE_EXECUTOR_SUBCOMMANDS = new Set(['exec', 'dlx', 'x', 'tool', 'uvx']);
+
+function looksLikePackageSpecifier(cleanedTarget: string): boolean {
+  if (!cleanedTarget || cleanedTarget.startsWith('.') || cleanedTarget.startsWith('/') || cleanedTarget.includes('\\')) {
+    return false;
+  }
+  if (cleanedTarget.startsWith('@')) {
+    return /^@[a-z0-9._-]+\/[a-z0-9._-]+$/i.test(cleanedTarget);
+  }
+  return /^[a-z0-9][a-z0-9._-]*$/i.test(cleanedTarget) && !/\.(?:[cm]?js|ts|py|sh|exe)$/i.test(cleanedTarget);
 }
 
 function barePackageName(packageName: string): string {
@@ -201,19 +214,27 @@ function extractRuntimeScriptInvocation(tokens: readonly string[]): RuntimeScrip
   const base0 = basename(executable).toLowerCase().replace(/\.exe$/i, '');
   if (!RUNTIME_BIN_RE.test(base0)) return undefined;
   const subcommands = EXECUTOR_SUBCOMMANDS.get(base0);
+  let isPackageExecutor = DIRECT_PACKAGE_EXECUTORS.has(base0);
   let i = 1;
   while (i < tokens.length) {
     const token = tokens[i]!;
     if (!token) { i++; continue; }
     if (token === '--') { i++; break; }
     if (token.startsWith('-')) {
-      if (RUNTIME_EVAL_FLAGS.has(token)) return undefined;
-      if (token === '-m' && (base0 === 'python' || base0 === 'python3')) { i++; break; }
+      const flagName = token.split('=')[0]!;
+      if (RUNTIME_EVAL_FLAGS.has(flagName)) return undefined;
+      if (token === '-m' && (base0 === 'python' || base0 === 'python3')) {
+        isPackageExecutor = true;
+        i++;
+        break;
+      }
       if (RUNTIME_VALUE_FLAGS.has(token)) i += 2;
       else i++;
       continue;
     }
-    if (subcommands?.has(token.toLowerCase())) {
+    const lowerToken = token.toLowerCase();
+    if (subcommands?.has(lowerToken)) {
+      if (PACKAGE_EXECUTOR_SUBCOMMANDS.has(lowerToken)) isPackageExecutor = true;
       i++;
       continue;
     }
@@ -222,11 +243,13 @@ function extractRuntimeScriptInvocation(tokens: readonly string[]): RuntimeScrip
   const target = tokens[i];
   if (!target) return undefined;
   const cleanedTarget = stripPackageVersion(target);
+  const fromPath = extractPackageNameFromPath(target);
+  const packageName = fromPath ?? (isPackageExecutor && looksLikePackageSpecifier(cleanedTarget) ? cleanedTarget : undefined);
   return {
     executable,
     target,
     targetBase: basename(cleanedTarget),
-    packageName: extractPackageNameFromPath(target),
+    packageName,
     trailingArgs: tokens.slice(i + 1),
   };
 }
